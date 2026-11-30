@@ -13,7 +13,8 @@
 //   /api/tg                 — повідомлення від Telegram (webhook бота)
 //   /api/setup              — одноразове підключення бота до сайту
 //   /admin, /api/admin/*    — адмінка
-//   cron (кожні 10 хв)      — розсилка лекцій за розкладом
+//   cron (кожні 10 хв)      — розсилка лекцій за розкладом; о 21:00 у день лекції 3 — пропозиція консультації
+//                             з промокодом (діє 14 днів), у день лекції 5 — нагадування, якщо ще не оплачено
 //
 // Секрети (Cloudflare → Worker → Settings → Variables and Secrets, тип Secret):
 //   BOT_TOKEN          токен Telegram-бота від @BotFather
@@ -131,7 +132,8 @@ async function db(env) {
       env.DB.prepare('CREATE INDEX IF NOT EXISTS promos_chat ON promos(chat_id)'),
     ]);
     // нові колонки замовлень: kind = 'course' | 'consult', plan, promo, eur — сума в євро для консультацій
-    for (const col of ['kind TEXT', 'plan TEXT', 'promo TEXT', 'eur REAL', 'qty INTEGER']) {
+    // offer_at / remind_at — коли надіслати пропозицію консультації та нагадування (о 21:00 у день лекції 3 і 5)
+    for (const col of ['kind TEXT', 'plan TEXT', 'promo TEXT', 'eur REAL', 'qty INTEGER', 'offer_at INTEGER', 'remind_at INTEGER']) {
       await env.DB.prepare(`ALTER TABLE orders ADD COLUMN ${col}`).run().catch(() => {});
     }
     schemaReady = true;
@@ -290,27 +292,88 @@ function promoCode() {
   return 'NK-' + [...b].map((x) => abc[x % abc.length]).join('');
 }
 
+// кінець терміну дії промокоду: promo_days календарних днів від дати видачі, до кінця останнього дня (за Києвом).
+// Видано 10 березня → діє до 24 березня включно → expires_at = 25 березня 00:00.
+function promoExpiry(fromMs, days = CONSULT.promo_days) {
+  const p = zoneParts(fromMs);
+  const t = new Date(Date.UTC(p.y, p.m - 1, p.d + days + 1));
+  return zonedToUtc(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate(), 0, 0);
+}
+
+// сьогодні о offer_hour:offer_minute за Києвом; якщо цей час уже минув — одразу (найближчий запуск розкладу)
+function eveningSlot(fromMs) {
+  const p = zoneParts(fromMs);
+  const t = zonedToUtc(p.y, p.m, p.d, CONSULT.offer_hour ?? 21, CONSULT.offer_minute ?? 0);
+  return Math.max(t, fromMs);
+}
+
 // видати (або повернути вже виданий і ще дійсний) персональний промокод учасниці
 async function issuePromo(env, { ref = null, chat_id, name = null, username = null, test = 0 }) {
   const existing = await one(env, 'SELECT * FROM promos WHERE chat_id = ? AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1', chat_id, now());
   if (existing) return existing;
-  const row = { code: promoCode(), ref, chat_id, name, username, created_at: now(), expires_at: now() + CONSULT.promo_days * 864e5, test };
+  const row = { code: promoCode(), ref, chat_id, name, username, created_at: now(), expires_at: promoExpiry(now()), test };
   await run(env, 'INSERT INTO promos (code, ref, chat_id, name, username, created_at, expires_at, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     row.code, ref, chat_id, name, username, row.created_at, row.expires_at, test);
   return row;
 }
 
 const fmtDate = (ms) => new Intl.DateTimeFormat('uk-UA', { timeZone: COURSE.schedule.timezone, day: 'numeric', month: 'long' }).format(new Date(ms));
+// останній день дії промокоду: «24 березня 2027 року» (expires_at — це початок наступного дня)
+const fmtUntil = (expiresAt) => `${fmtDate(expiresAt - 1)} ${zoneParts(expiresAt - 1).y} року`;
 const consultPage = (env, code) => `${siteUrl(env)}${CONSULT.page}${code ? '?code=' + encodeURIComponent(code) : ''}`;
 
-async function sendPromoOffer(env, o) {
-  const p = await issuePromo(env, { ref: o.ref, chat_id: o.chat_id, name: o.tg_name || o.name, username: o.tg_username, test: o.test ? 1 : 0 });
-  const r = await say(env, o.chat_id, fill(CONSULT.texts.offer, { code: p.code, until: fmtDate(p.expires_at) }), {
+// пропозиція консультації з промокодом (remind = нагадування з тим самим кодом)
+async function sendPromoOffer(env, o, { remind = false, promo = null } = {}) {
+  const p = promo || await issuePromo(env, { ref: o.ref, chat_id: o.chat_id, name: o.tg_name || o.name, username: o.tg_username, test: o.test ? 1 : 0 });
+  const r = await say(env, o.chat_id, fill(remind ? CONSULT.texts.remind : CONSULT.texts.offer, { code: p.code, until: fmtUntil(p.expires_at) }), {
     parse_mode: 'HTML',
     reply_markup: { inline_keyboard: [[{ text: CONSULT.texts.offer_button, url: consultPage(env, p.code) }]] },
   });
-  await logEvent(env, o.ref, 'promo', `${p.code} ${r.ok ? 'sent' : 'error ' + r.description}`);
+  await logEvent(env, o.ref, 'promo', `${remind ? 'reminder ' : ''}${p.code} ${r.ok ? 'sent' : 'error ' + r.description}`);
   return { ok: !!r.ok, code: p.code, error: r.description };
+}
+
+// чи учасниця вже оплатила консультацію (з промокодом або без)
+async function consultBought(env, chat_id) {
+  const a = await one(env, 'SELECT 1 AS x FROM promos WHERE chat_id = ? AND used_at IS NOT NULL LIMIT 1', chat_id);
+  if (a) return true;
+  return !!(await one(env, "SELECT 1 AS x FROM orders WHERE chat_id = ? AND kind = 'consult' AND status = 'paid' LIMIT 1", chat_id));
+}
+
+// розклад пропозицій: перше повідомлення (offer_at) і нагадування (remind_at)
+async function runOffers(env) {
+  const t = now();
+  const due = await all(env, `SELECT * FROM orders WHERE ((offer_at IS NOT NULL AND offer_at <= ?) OR (remind_at IS NOT NULL AND remind_at <= ?))
+    AND paused = 0 AND chat_id IS NOT NULL AND status IN ('paid', 'manual') AND ${COURSE_ONLY} LIMIT 40`, t, t);
+  let sent = 0;
+  for (const o of due) {
+    const who = o.tg_name || o.email || o.ref;
+    if (o.offer_at && o.offer_at <= t) {
+      await run(env, 'UPDATE orders SET offer_at = NULL WHERE ref = ?', o.ref);
+      if (!CONSULT?.enabled) continue;
+      if (await consultBought(env, o.chat_id)) { await logEvent(env, o.ref, 'promo', 'offer skipped: consultation already paid'); continue; }
+      const r = await sendPromoOffer(env, o);
+      if (r.ok) sent++;
+      else await notifyAdmins(env, `❗ Не вдалося надіслати пропозицію консультації учасниці ${who}: ${r.error}\nМожна надіслати вручну з адмінки (кнопка промокоду).`);
+    }
+    if (o.remind_at && o.remind_at <= t) {
+      await run(env, 'UPDATE orders SET remind_at = NULL WHERE ref = ?', o.ref);
+      if (!CONSULT?.enabled) continue;
+      // той самий промокод, що й у першому повідомленні; новий не створюємо
+      const p = await one(env, 'SELECT * FROM promos WHERE chat_id = ? AND test = ? ORDER BY created_at DESC LIMIT 1', o.chat_id, o.test ? 1 : 0);
+      let skip = null;
+      if (!p) skip = 'no promo code was issued';
+      else if (p.used_at) skip = 'promo already used';
+      else if (p.expires_at <= now()) skip = 'promo expired';
+      else if (now() - p.created_at < 12 * 3600e3) skip = 'offer was sent less than 12 hours ago';
+      else if (await consultBought(env, o.chat_id)) skip = 'consultation already paid';
+      if (skip) { await logEvent(env, o.ref, 'promo', `reminder skipped: ${skip}`); continue; }
+      const r = await sendPromoOffer(env, o, { remind: true, promo: p });
+      if (r.ok) sent++;
+      else await notifyAdmins(env, `❗ Не вдалося надіслати нагадування про консультацію учасниці ${who}: ${r.error}`);
+    }
+  }
+  return sent;
 }
 
 function normCode(c) { return String(c || '').trim().toUpperCase().replace(/\s+/g, ''); }
@@ -321,7 +384,7 @@ async function checkPromo(env, code) {
   const p = await one(env, 'SELECT * FROM promos WHERE code = ?', code);
   if (!p) return { ok: false, reason: 'unknown' };
   if (p.used_at) return { ok: false, reason: 'used' };
-  if (p.expires_at < now()) return { ok: false, reason: 'expired' };
+  if (p.expires_at <= now()) return { ok: false, reason: 'expired' };
   return { ok: true, promo: p };
 }
 
@@ -414,7 +477,9 @@ const scheduleText = () => (CONSULT.calendar_url ? fill(CONSULT.texts.schedule_l
 
 // повідомлення клієнтці: підтвердження оплати + посилання на календар
 async function sendConsultConfirmation(env, order, chat_id) {
-  const r = await say(env, chat_id, fill(CONSULT.texts.paid, { plan: planTitle(order), schedule: scheduleText() }),
+  // оплата з промокодом учасниці курсу — окремий текст (Наталя звʼязується протягом 24 годин)
+  const text = order.promo && CONSULT.texts.paid_promo ? CONSULT.texts.paid_promo : fill(CONSULT.texts.paid, { plan: planTitle(order), schedule: scheduleText() });
+  const r = await say(env, chat_id, text,
     CONSULT.calendar_url ? { reply_markup: { inline_keyboard: [[{ text: '🗓 Обрати час консультації', url: CONSULT.calendar_url }]] } } : {});
   await logEvent(env, order.ref, 'consult', `confirmation to chat ${chat_id}: ${r.ok ? 'ok' : r.description}`);
   return r.ok;
@@ -447,7 +512,7 @@ async function consultPaid(env, order, d) {
     await notifyAdmins(env, `${head}, промокод ${order.promo} (знижка учасниці курсу)\n` +
       `Учасниця курсу: ${who || 'невідомо'}\n` +
       `Telegram: ${p?.username ? 'https://t.me/' + p.username : 'є чат у боті — напишіть через адмінку'}\n` +
-      `Замовлення ${order.ref}\n\n${CONSULT.calendar_url ? 'Їй надіслано посилання на календар.' : 'Звʼяжіться з нею, щоб узгодити час.'}`);
+      `Замовлення ${order.ref}\n\nЇй надіслано підтвердження: «Я звʼяжуся з вами протягом найближчих 24 годин». Напишіть їй, щоб узгодити дату й час.`);
     if (p?.chat_id) await sendConsultConfirmation(env, order, p.chat_id);
   } else {
     // оплата без промокоду: на сторінці «Дякуємо» клієнтка залишить телефон і email, потім відкриє бот
@@ -541,15 +606,22 @@ async function deliverStep(env, o, files) {
     const nextAt = nextStep <= LESSONS ? nextSlot(now()) : nextSlot(now(), COURSE.schedule.final_after_days);
     await run(env, 'UPDATE orders SET next_step = ?, next_at = ? WHERE ref = ?', nextStep, nextAt, o.ref);
     await logEvent(env, o.ref, 'lesson', `lesson ${step} sent`);
-    // разом із лекцією N (consult.offer_after_lesson) — пропозиція консультації з персональним промокодом
-    if (CONSULT?.enabled && step === CONSULT.offer_after_lesson) await sendPromoOffer(env, o).catch((e) => logEvent(env, o.ref, 'promo', `error ${e.message}`));
+    // у день лекції 3 о 21:00 — пропозиція консультації з промокодом, у день лекції 5 о 21:00 — нагадування (див. runOffers)
+    if (CONSULT?.enabled && step === CONSULT.offer_after_lesson) await run(env, 'UPDATE orders SET offer_at = ? WHERE ref = ?', eveningSlot(now()), o.ref);
+    if (CONSULT?.enabled && step === CONSULT.remind_after_lesson) await run(env, 'UPDATE orders SET remind_at = ? WHERE ref = ?', eveningSlot(now()), o.ref);
   } else {
-    const r = await say(env, o.chat_id, COURSE.texts.final);
+    const r = await say(env, o.chat_id, await finalText(env, o.chat_id));
     if (!r.ok) return deliveryFailed(env, o, r.description);
     await run(env, 'UPDATE orders SET next_at = NULL, done_at = ? WHERE ref = ?', now(), o.ref);
     await logEvent(env, o.ref, 'done', 'final message sent');
   }
   return true;
+}
+
+// фінальне повідомлення: запрошення на консультацію — лише тим, хто її ще не оплатив
+async function finalText(env, chat_id) {
+  const T = COURSE.texts;
+  return T.final + (T.final_consult && !(chat_id && await consultBought(env, chat_id)) ? T.final_consult : '');
 }
 
 async function deliveryFailed(env, o, error) {
@@ -566,10 +638,12 @@ async function runSchedule(env) {
   await setMeta(env, 'cron_last', now());
   const due = await all(env, `SELECT * FROM orders WHERE next_at IS NOT NULL AND next_at <= ? AND paused = 0 AND done_at IS NULL
     AND chat_id IS NOT NULL AND status IN ('paid', 'manual') AND ${COURSE_ONLY} ORDER BY next_at LIMIT 40`, now());
-  if (!due.length) return 0;
-  const files = await lessonFiles(env);
   let sent = 0;
-  for (const o of due) if (await deliverStep(env, o, files)) sent++;
+  if (due.length) {
+    const files = await lessonFiles(env);
+    for (const o of due) if (await deliverStep(env, o, files)) sent++;
+  }
+  sent += await runOffers(env).catch(async (e) => { await logEvent(env, null, 'promo', `runOffers error ${e.message}`); return 0; });
   return sent;
 }
 
@@ -590,7 +664,7 @@ async function handleUpdate(env, u) {
     const code = text.split(/\s+/)[1] || '';
     if (env.ADMIN_CODE && safeEqual(code, env.ADMIN_CODE)) {
       await run(env, 'INSERT OR REPLACE INTO admins (chat_id, name, added_at) VALUES (?, ?, ?)', chat, name, now());
-      await say(env, chat, `✅ ${name}, вас додано як адміністратора.\n\nВи отримуватимете сповіщення про оплати й повідомлення від учасниць, а також коди входу в адмінку.\n\nЯк привʼязати відео: надішліть сюди відео з підписом Вступ (приходить одразу після привітання), L1 (для лекції 1), L2 … L${LESSONS}. Файл-додаток (PDF) — з підписом L1 файл.\n\nКоманди:\n/lessons — стан відео\n/preview 0 — надіслати собі вітальні повідомлення з вступним відео\n/preview 1 — надіслати собі лекцію 1\n/promo — надіслати собі тестовий промокод на консультацію`);
+      await say(env, chat, `✅ ${name}, вас додано як адміністратора.\n\nВи отримуватимете сповіщення про оплати й повідомлення від учасниць, а також коди входу в адмінку.\n\nЯк привʼязати відео: надішліть сюди відео з підписом Вступ (приходить одразу після привітання), L1 (для лекції 1), L2 … L${LESSONS}. Файл-додаток (PDF) — з підписом L1 файл.\n\nКоманди:\n/lessons — стан відео\n/preview 0 — надіслати собі вітальні повідомлення з вступним відео\n/preview 1 — надіслати собі лекцію 1\n/promo — пропозиція консультації з тестовим промокодом (як після лекції 3)\n/promo 2 — нагадування (як після лекції 5)\n/promo 3 — повідомлення після оплати`);
     } else {
       await say(env, chat, 'Невірний код.');
     }
@@ -633,9 +707,14 @@ async function handleUpdate(env, u) {
       await say(env, chat, lines.join('\n'));
       return;
     }
-    if (text === '/promo') {
-      // тестовий промокод собі: так виглядає пропозиція консультації після лекції 3 (тестові коди не потрапляють у звіти)
-      await sendPromoOffer(env, { ref: null, chat_id: chat, tg_name: name, tg_username: from.username, test: 1 });
+    const pm = text.match(/^\/promo(?:\s+(\d))?$/);
+    if (pm) {
+      // перегляд повідомлень про консультацію собі (тестовий промокод, у звіти не потрапляє):
+      // /promo — пропозиція після лекції 3, /promo 2 — нагадування після лекції 5, /promo 3 — повідомлення після оплати
+      const me = { ref: null, chat_id: chat, tg_name: name, tg_username: from.username, test: 1 };
+      if (pm[1] === '3') await say(env, chat, CONSULT.texts.paid_promo);
+      else if (pm[1] === '2') await sendPromoOffer(env, me, { remind: true, promo: await issuePromo(env, { chat_id: chat, name, username: from.username, test: 1 }) });
+      else await sendPromoOffer(env, me);
       return;
     }
     const pv = text.match(/^\/preview\s+(\d+)/);
@@ -643,7 +722,7 @@ async function handleUpdate(env, u) {
       const n = +pv[1];
       if (n === 0) await sendOnboarding(env, chat, await lessonFiles(env));
       else if (n >= 1 && n <= LESSONS) await sendLesson(env, chat, n, await lessonFiles(env));
-      else if (n === LESSONS + 1) await say(env, chat, COURSE.texts.final);
+      else if (n === LESSONS + 1) await say(env, chat, await finalText(env, null));
       else await say(env, chat, `Вкажіть номер від 0 до ${LESSONS + 1} (0 — вітальні повідомлення з вступом, ${LESSONS + 1} — фінальне повідомлення).`);
       return;
     }
@@ -687,7 +766,7 @@ async function handleUpdate(env, u) {
   }
 
   if (text === '/help') { await say(env, chat, fill(COURSE.texts.help, { time: timeLabel() })); return; }
-  if (isAdmin) { await say(env, chat, 'Команди адміністратора: /lessons, /preview N, /promo. Щоб привʼязати відео, надішліть його з підписом Вступ або L1…L5.'); return; }
+  if (isAdmin) { await say(env, chat, 'Команди адміністратора: /lessons, /preview N, /promo, /promo 2, /promo 3. Щоб привʼязати відео, надішліть його з підписом Вступ або L1…L5.'); return; }
 
   // будь-яке інше повідомлення учасниці → адміністраторам
   const o = await one(env, 'SELECT * FROM orders WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1', chat);
@@ -795,7 +874,7 @@ async function adminApi(env, request, path) {
     const rows = await all(env, `SELECT * FROM orders WHERE status != 'created' ${showTest ? '' : 'AND test = 0'} ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 500`);
     const promos = Object.fromEntries((await all(env, 'SELECT ref, code, expires_at, used_at FROM promos WHERE ref IS NOT NULL')).map((p) => [p.ref, p]));
     return json({ orders: rows.map((o) => ({ ...o, link: ['paid', 'manual'].includes(o.status) && o.kind !== 'consult' ? botLink(env, o.token) : null, token: undefined, next_label: fmtKyiv(o.next_at),
-      promo_info: promos[o.ref] ? { code: promos[o.ref].code, until: fmtDate(promos[o.ref].expires_at), used: !!promos[o.ref].used_at } : null,
+      promo_info: promos[o.ref] ? { code: promos[o.ref].code, until: fmtUntil(promos[o.ref].expires_at), used: !!promos[o.ref].used_at } : null,
       plan_title: o.kind === 'consult' ? planTitle(o) : null })) });
   }
 
@@ -910,7 +989,7 @@ export default {
         const code = url.searchParams.get('code');
         if (!code) return json({ ok: false, reason: 'empty', ...info });
         const c = await checkPromo(env, code);
-        return json({ ok: c.ok, reason: c.reason || null, until: c.promo ? fmtDate(c.promo.expires_at) : null, ...info });
+        return json({ ok: c.ok, reason: c.reason || null, until: c.promo ? fmtUntil(c.promo.expires_at) : null, ...info });
       }
       if (p === '/pay/consult' || p === '/pay/consult/') return startConsultPayment(env, url);
       if (p === '/api/consult/contact' && request.method === 'POST') return consultContact(env, request);
@@ -985,4 +1064,4 @@ export default {
 };
 
 // для тестів
-export { nextSlot, zoneParts, handleUpdate, runSchedule, wfpCallback, checkPromo, issuePromo, startConsultPayment };
+export { nextSlot, zoneParts, handleUpdate, runSchedule, wfpCallback, checkPromo, issuePromo, startConsultPayment, promoExpiry, eveningSlot, fmtUntil, deliverStep, consultPaid };

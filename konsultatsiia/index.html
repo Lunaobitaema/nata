@@ -267,7 +267,7 @@ footer p{opacity:.7;margin:0}
     load(code).then(function (x) {
       if (!x.current) return;
       valid = !!x.d.ok;
-      if (valid) { input.value = code; setStatus('✓ Промокод дійсний' + (x.d.until ? ' до ' + x.d.until : '') + '. Ціна для учасниці курсу — 30 €.', 'ok'); }
+      if (valid) { input.value = code; setStatus('✓ Промокод дійсний' + (x.d.until ? ' до ' + x.d.until + ' включно' : '') + '. Ціна для учасниці курсу — 30 €.', 'ok'); }
       else setStatus(MSG[x.d.reason] || MSG.unknown, 'bad');
       render();
     }).catch(function () { setStatus(MSG.error, 'bad'); });
