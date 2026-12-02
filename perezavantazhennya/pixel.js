@@ -21,6 +21,9 @@
     if (window.fbq) window.fbq('track', event, params || {}, opts || {});
   };
 
+  // власний лічильник сайту (див. скрипт у <head> сторінки): показ банера й вибір відвідувача
+  function hit(ev) { if (window.nkHit) window.nkHit(ev); }
+
   function get() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
   function set(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
 
@@ -41,9 +44,10 @@
     box.innerHTML = '<p>Ми використовуємо cookie Meta Pixel, щоб вимірювати ефективність реклами. ' +
       'Детальніше — у <a href="/privacy.html">Політиці конфіденційності</a>.</p>' +
       '<div class="b"><button type="button" class="y">Прийняти</button><button type="button" class="n">Відхилити</button></div>';
-    box.querySelector('.y').onclick = function () { set('yes'); box.remove(); load(); };
-    box.querySelector('.n').onclick = function () { set('no'); box.remove(); };
+    box.querySelector('.y').onclick = function () { set('yes'); box.remove(); load(); hit('yes'); };
+    box.querySelector('.n').onclick = function () { set('no'); box.remove(); hit('no'); };
     (document.body || document.documentElement).appendChild(box);
+    hit('banner');
   }
 
   var c = get();

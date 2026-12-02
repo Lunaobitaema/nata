@@ -14,6 +14,25 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <!-- ТЕСТОВЕ РОЗМІЩЕННЯ: рядок нижче ховає сайт від пошуковиків. Видаліть його перед запуском. -->
 <meta name="robots" content="noindex,nofollow">
+<script>
+/* Власний лічильник відвідувань (без cookie й персональних даних): на сервер іде лише подія,
+   джерело (meta = Facebook/Instagram або інше) і тип застосунку. Звіт — в адмінці та командою /visits у боті. */
+(function () {
+  var ua = navigator.userAgent, q = new URLSearchParams(location.search), us = (q.get('utm_source') || '').toLowerCase();
+  var app = /Instagram/i.test(ua) ? 'ig' : /FBAN|FBAV|FB_IAB|FBIOS|FB4A/i.test(ua) ? 'fb' : 'web';
+  var src = (q.has('fbclid') || /^(fb|facebook|ig|instagram|meta)$/.test(us) || /(facebook|instagram)\.com/i.test(document.referrer) || app !== 'web') ? 'meta' : 'other';
+  window.nkSrc = src + '-' + app;
+  window.nkHit = function (ev) {
+    try {
+      var b = JSON.stringify({ ev: ev, src: src, app: app });
+      if (navigator.sendBeacon && navigator.sendBeacon('/api/hit', b)) return;
+      fetch('/api/hit', { method: 'POST', body: b, keepalive: true });
+    } catch (e) {}
+  };
+  var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+  if (!nav || (nav.type !== 'reload' && nav.type !== 'back_forward')) window.nkHit('open');
+})();
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
@@ -675,6 +694,15 @@ if (CONFIG.legal) {
 
 </script>
 <script>
+
+/* лічильник: позначка джерела в посиланні на оплату (orders.source) і подія «Купити курс» */
+document.querySelectorAll('a[href^="/pay/"]').forEach(a => {
+  const u = new URL(a.getAttribute('href'), location.href);
+  if (window.nkSrc) { u.searchParams.set('src', window.nkSrc); a.setAttribute('href', u.pathname + u.search); }
+});
+document.addEventListener('click', e => {
+  if (e.target.closest('a[href^="/pay/"]') && window.nkHit) window.nkHit('buy');
+}, true);
 
 /* кнопки гортання лекцій */
 const rail = document.getElementById('rail');

@@ -13,6 +13,7 @@
 //   /api/tg                 — повідомлення від Telegram (webhook бота)
 //   /api/setup              — одноразове підключення бота до сайту
 //   /admin, /api/admin/*    — адмінка
+//   /api/hit                — власний лічильник відвідувань лендингу (агреговані числа, без cookie)
 //   cron (кожні 10 хв)      — розсилка лекцій за розкладом; о 21:00 у день лекції 3 — пропозиція консультації
 //                             з промокодом (діє 14 днів), у день лекції 5 — нагадування, якщо ще не оплачено
 //
@@ -130,6 +131,8 @@ async function db(env) {
       env.DB.prepare(`CREATE TABLE IF NOT EXISTS promos (code TEXT PRIMARY KEY, ref TEXT, chat_id INTEGER, name TEXT, username TEXT,
         created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_ref TEXT, test INTEGER DEFAULT 0)`),
       env.DB.prepare('CREATE INDEX IF NOT EXISTS promos_chat ON promos(chat_id)'),
+      // власний лічильник відвідувань лендингу: лише агреговані числа за день, без cookie й персональних даних
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS hits (day TEXT, src TEXT, app TEXT, ev TEXT, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, src, app, ev))'),
     ]);
     // нові колонки замовлень: kind = 'course' | 'consult', plan, promo, eur — сума в євро для консультацій
     // offer_at / remind_at — коли надіслати пропозицію консультації та нагадування (о 21:00 у день лекції 3 і 5)
@@ -664,7 +667,7 @@ async function handleUpdate(env, u) {
     const code = text.split(/\s+/)[1] || '';
     if (env.ADMIN_CODE && safeEqual(code, env.ADMIN_CODE)) {
       await run(env, 'INSERT OR REPLACE INTO admins (chat_id, name, added_at) VALUES (?, ?, ?)', chat, name, now());
-      await say(env, chat, `✅ ${name}, вас додано як адміністратора.\n\nВи отримуватимете сповіщення про оплати й повідомлення від учасниць, а також коди входу в адмінку.\n\nЯк привʼязати відео: надішліть сюди відео з підписом Вступ (приходить одразу після привітання), L1 (для лекції 1), L2 … L${LESSONS}. Файл-додаток (PDF) — з підписом L1 файл.\n\nКоманди:\n/lessons — стан відео\n/preview 0 — надіслати собі вітальні повідомлення з вступним відео\n/preview 1 — надіслати собі лекцію 1\n/promo — пропозиція консультації з тестовим промокодом (як після лекції 3)\n/promo 2 — нагадування (як після лекції 5)\n/promo 3 — повідомлення після оплати`);
+      await say(env, chat, `✅ ${name}, вас додано як адміністратора.\n\nВи отримуватимете сповіщення про оплати й повідомлення від учасниць, а також коди входу в адмінку.\n\nЯк привʼязати відео: надішліть сюди відео з підписом Вступ (приходить одразу після привітання), L1 (для лекції 1), L2 … L${LESSONS}. Файл-додаток (PDF) — з підписом L1 файл.\n\nКоманди:\n/lessons — стан відео\n/preview 0 — надіслати собі вітальні повідомлення з вступним відео\n/preview 1 — надіслати собі лекцію 1\n/promo — пропозиція консультації з тестовим промокодом (як після лекції 3)\n/promo 2 — нагадування (як після лекції 5)\n/promo 3 — повідомлення після оплати\n/visits — відвідування лендингу з Facebook/Instagram за 7 днів`);
     } else {
       await say(env, chat, 'Невірний код.');
     }
@@ -698,6 +701,10 @@ async function handleUpdate(env, u) {
           : `🎬 Відео${dur} привʼязано до лекції ${n}: ${COURSE.lessons[n - 1].title}`);
       }
       await logEvent(env, null, 'lesson-file', `${n === 0 ? 'intro' : 'L' + n} ${isAttachment ? 'doc' : 'video'} by ${name}`);
+      return;
+    }
+    if (text === '/visits') {
+      await say(env, chat, visitsText(await visitStats(env, 7)), { parse_mode: 'HTML' });
       return;
     }
     if (text === '/lessons') {
@@ -766,7 +773,7 @@ async function handleUpdate(env, u) {
   }
 
   if (text === '/help') { await say(env, chat, fill(COURSE.texts.help, { time: timeLabel() })); return; }
-  if (isAdmin) { await say(env, chat, 'Команди адміністратора: /lessons, /preview N, /promo, /promo 2, /promo 3. Щоб привʼязати відео, надішліть його з підписом Вступ або L1…L5.'); return; }
+  if (isAdmin) { await say(env, chat, 'Команди адміністратора: /lessons, /preview N, /promo, /promo 2, /promo 3, /visits (відвідування лендингу з реклами). Щоб привʼязати відео, надішліть його з підписом Вступ або L1…L5.'); return; }
 
   // будь-яке інше повідомлення учасниці → адміністраторам
   const o = await one(env, 'SELECT * FROM orders WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1', chat);
@@ -865,7 +872,8 @@ async function adminApi(env, request, path) {
     const lessons = [{ title: COURSE.intro.title + ' (одразу після привітання)' }, ...COURSE.lessons].map((L, n) => ({ n, title: L.title, video: !!files[n]?.file_id, doc: files[n]?.doc_name || null, updated: files[n]?.updated_at || null }));
     const admins = await all(env, 'SELECT name, added_at FROM admins');
     const cron = +(await getMeta(env, 'cron_last') || 0);
-    return json({ stats: s, days, lessons, admins, cron, pay: payMethods(env), email: !!env.RESEND_API_KEY, bot: botUser(env), prices: COURSE.prices, schedule: COURSE.schedule });
+    const visits = await visitStats(env, 14);
+    return json({ stats: s, days, visits, lessons, admins, cron, pay: payMethods(env), email: !!env.RESEND_API_KEY, bot: botUser(env), prices: COURSE.prices, schedule: COURSE.schedule });
   }
 
   if (path === 'orders') {
@@ -972,6 +980,67 @@ main{max-width:520px;text-align:center}h1{font-size:1.4rem}.btn{display:inline-b
 </style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>`;
 }
 
+// ───────────────────────── лічильник відвідувань лендингу ─────────────────────────
+// Сторінка /perezavantazhennya/ надсилає короткий сигнал (navigator.sendBeacon) на /api/hit.
+// Зберігається лише: день (за Києвом), джерело (meta = Facebook/Instagram, other), застосунок (ig, fb, web) і подія.
+// Ні IP, ні User-Agent, ні ідентифікаторів не зберігаємо — лише лічильник n. Візити адміністраторів (з входом в адмінку) не рахуються.
+const HIT_EVENTS = ['open', 'banner', 'yes', 'no', 'buy'];
+const BOT_UA = /bot|crawl|spider|slurp|facebookexternalhit|facebot|meta-externalagent|headless|lighthouse|inspectiontool|preview/i;
+const kyivDay = (ms) => { const p = zoneParts(ms); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
+
+async function handleHit(env, request) {
+  const done = () => new Response(null, { status: 204 });
+  if (request.method !== 'POST') return done();
+  const origin = request.headers.get('origin');
+  if (origin && origin !== new URL(request.url).origin) return done();
+  if (BOT_UA.test(request.headers.get('user-agent') || '')) return done();
+  const b = await request.text().then((t) => JSON.parse(t.slice(0, 300))).catch(() => null);
+  if (!b || !HIT_EVENTS.includes(b.ev)) return done();
+  const src = b.src === 'meta' ? 'meta' : 'other';
+  const app = ['ig', 'fb'].includes(b.app) ? b.app : 'web';
+  if (await isAuthed(env, request)) return done();
+  await db(env);
+  await run(env, 'INSERT INTO hits (day, src, app, ev, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT (day, src, app, ev) DO UPDATE SET n = n + 1', kyivDay(now()), src, app, b.ev);
+  return done();
+}
+
+// зведення за останні days днів: по днях, для Facebook/Instagram і для інших джерел, + оплати з реклами (orders.source = meta-…)
+async function visitStats(env, days = 14) {
+  const from = kyivDay(now() - (days - 1) * 864e5);
+  const rows = await all(env, 'SELECT day, src, app, ev, n FROM hits WHERE day >= ?', from);
+  const orders = await all(env, `SELECT created_at, status FROM orders WHERE source LIKE 'meta%' AND test = 0 AND ${COURSE_ONLY} AND created_at >= ?`, now() - (days + 1) * 864e5);
+  const byDay = {};
+  const d0 = () => ({ open: 0, ig: 0, fb: 0, web: 0, banner: 0, yes: 0, no: 0, buy: 0, started: 0, paid: 0, other_open: 0 });
+  for (const r of rows) {
+    if (r.day < from) continue;
+    const d = byDay[r.day] ||= d0();
+    if (r.src === 'meta') { d[r.ev] += r.n; if (r.ev === 'open') d[r.app] += r.n; }
+    else if (r.ev === 'open') d.other_open += r.n;
+  }
+  for (const o of orders) {
+    const day = kyivDay(o.created_at);
+    if (day < from) continue;
+    const d = byDay[day] ||= d0();
+    d.started++;
+    if (['paid', 'manual'].includes(o.status)) d.paid++;
+  }
+  const list = Object.entries(byDay).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([day, v]) => ({ day, ...v }));
+  const total = list.reduce((t, d) => { for (const k in t) t[k] += d[k]; return t; }, d0());
+  return { days: list, total };
+}
+
+function visitsText(v) {
+  const t = v.total;
+  const pct = (a, b) => (b ? ` (${Math.round((a / b) * 100)}%)` : '');
+  const line = (d) => `${d.day.slice(8)}.${d.day.slice(5, 7)}: відкрили ${d.open} · банер ${d.banner} → прийняли ${d.yes}, відхилили ${d.no} · «Купити» ${d.buy} · оплат ${d.paid}`;
+  return `📊 <b>Лендинг курсу: відвідування з Facebook/Instagram</b> (останні 7 днів)\n\n`
+    + (v.days.length ? v.days.map(line).join('\n') : 'Поки немає даних.')
+    + `\n\n<b>Разом:</b> відкрили ${t.open} (Instagram ${t.ig}, Facebook ${t.fb}, браузер ${t.web})`
+    + `\nБанер cookie побачили ${t.banner}: прийняли ${t.yes}${pct(t.yes, t.banner)}, відхилили ${t.no}${pct(t.no, t.banner)}, проігнорували ${Math.max(0, t.banner - t.yes - t.no)}`
+    + `\nНатиснули «Купити курс»: ${t.buy} · почали оплату: ${t.started} · оплатили: ${t.paid}`
+    + `\nЗ інших джерел відкрили: ${t.other_open}`;
+}
+
 // ───────────────────────── маршрутизація ─────────────────────────
 
 export default {
@@ -981,6 +1050,7 @@ export default {
 
     try {
       if (p === '/api/pay-methods') return json(payMethods(env));
+      if (p === '/api/hit') return handleHit(env, request);
 
       // сторінка консультації: перевірка промокоду + ціни в гривнях за курсом
       if (p === '/api/promo') {
@@ -1064,4 +1134,4 @@ export default {
 };
 
 // для тестів
-export { nextSlot, zoneParts, handleUpdate, runSchedule, wfpCallback, checkPromo, issuePromo, startConsultPayment, promoExpiry, eveningSlot, fmtUntil, deliverStep, consultPaid };
+export { visitStats, handleHit, nextSlot, zoneParts, handleUpdate, runSchedule, wfpCallback, checkPromo, issuePromo, startConsultPayment, promoExpiry, eveningSlot, fmtUntil, deliverStep, consultPaid };
