@@ -85,8 +85,8 @@ textarea{width:100%;min-height:70px}
       <table><thead><tr><th>Дата</th><th class="num">Оплат</th><th class="num">₴</th><th class="num">€</th></tr></thead><tbody id="days"></tbody></table>
       <p class="muted small">Тестові оплати в статистиці не враховуються.</p>
       <h2>Лендинг курсу: відвідування з Facebook/Instagram (14 днів)</h2>
-      <div style="overflow-x:auto"><table><thead><tr><th>Дата</th><th class="num">Відкрили</th><th class="num">з них Instagram / Facebook / браузер</th><th class="num">Банер cookie</th><th class="num">Прийняли</th><th class="num">Відхилили</th><th class="num">«Купити курс»</th><th class="num">Оплатили</th><th class="num">Інші джерела</th></tr></thead><tbody id="visits"></tbody></table></div>
-      <p class="muted small">Власний лічильник сайту: без cookie й персональних даних, рахує всіх, а не лише тих, хто прийняв cookie (на відміну від Meta). «Відкрили» — сторінка почала завантажуватися; оновлення сторінки не рахуються; ваші візити з входом в адмінку теж. Те саме в боті: /visits. Дані — з 2 грудня 2026.</p>
+      <div style="overflow-x:auto"><table><thead><tr><th>Дата</th><th class="num">Відкрили</th><th class="num">з них Instagram / Facebook / браузер</th><th class="num">Банер cookie</th><th class="num">Прийняли</th><th class="num">Відхилили</th><th class="num">Догорнули до програми</th><th class="num">До ціни</th><th class="num">«Купити курс»</th><th class="num">Оплатили</th><th class="num">Інші джерела</th></tr></thead><tbody id="visits"></tbody></table></div>
+      <p class="muted small">Власний лічильник сайту: без cookie й персональних даних, рахує всіх, а не лише тих, хто прийняв cookie (на відміну від Meta). «Відкрили» — сторінка почала завантажуватися; оновлення сторінки не рахуються; ваші візити з входом в адмінку теж. «Догорнули» — дійшли до програми курсу / до блоку з ціною (дані з 3 грудня). Те саме в боті: /visits. Дані — з 2 грудня 2026.</p>
     </div>
 
     <div class="panel" id="tab-clients" hidden>
@@ -187,9 +187,9 @@ function renderSummary() {
   $('#days').innerHTML = SUM.days.length ? SUM.days.map((d) => `<tr><td>${esc(d.day)}</td><td class="num">${d.n}</td><td class="num">${d.uah ? money(d.uah) : ''}</td><td class="num">${d.eur ? money(d.eur) : ''}</td></tr>`).join('')
     : '<tr><td colspan="4" class="muted">Оплат поки немає</td></tr>';
   const V = SUM.visits, pc = (a, b) => b ? ` <span class="muted small">${Math.round(a / b * 100)}%</span>` : '';
-  const vrow = (d, label) => `<tr><td>${label}</td><td class="num">${d.open}</td><td class="num">${d.ig} / ${d.fb} / ${d.web}</td><td class="num">${d.banner}</td><td class="num">${d.yes}${pc(d.yes, d.banner)}</td><td class="num">${d.no}${pc(d.no, d.banner)}</td><td class="num">${d.buy}</td><td class="num">${d.paid}</td><td class="num">${d.other_open}</td></tr>`;
+  const vrow = (d, label) => `<tr><td>${label}</td><td class="num">${d.open}</td><td class="num">${d.ig} / ${d.fb} / ${d.web}</td><td class="num">${d.banner}</td><td class="num">${d.yes}${pc(d.yes, d.banner)}</td><td class="num">${d.no}${pc(d.no, d.banner)}</td><td class="num">${d.mid}${pc(d.mid, d.open)}</td><td class="num">${d.price}${pc(d.price, d.open)}</td><td class="num">${d.buy}</td><td class="num">${d.paid}</td><td class="num">${d.other_open}</td></tr>`;
   $('#visits').innerHTML = V && V.days.length ? V.days.map((d) => vrow(d, esc(d.day))).join('') + vrow(V.total, '<b>Разом</b>')
-    : '<tr><td colspan="9" class="muted">Поки немає даних</td></tr>';
+    : '<tr><td colspan="11" class="muted">Поки немає даних</td></tr>';
   $('#lessons').innerHTML = SUM.lessons.map((l) => `<tr><td>${l.video ? '<span class="badge b-ok">відео є</span>' : '<span class="badge b-bad">немає відео</span>'}</td><td>${esc(l.title)}${l.doc ? `<div class="small muted">📎 ${esc(l.doc)}</div>` : ''}</td></tr>`).join('');
   const cronAge = SUM.cron ? Math.round((Date.now() - SUM.cron) / 60000) : null;
   const rows = [

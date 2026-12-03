@@ -984,7 +984,7 @@ main{max-width:520px;text-align:center}h1{font-size:1.4rem}.btn{display:inline-b
 // Сторінка /perezavantazhennya/ надсилає короткий сигнал (navigator.sendBeacon) на /api/hit.
 // Зберігається лише: день (за Києвом), джерело (meta = Facebook/Instagram, other), застосунок (ig, fb, web) і подія.
 // Ні IP, ні User-Agent, ні ідентифікаторів не зберігаємо — лише лічильник n. Візити адміністраторів (з входом в адмінку) не рахуються.
-const HIT_EVENTS = ['open', 'banner', 'yes', 'no', 'buy'];
+const HIT_EVENTS = ['open', 'banner', 'yes', 'no', 'mid', 'price', 'buy'];
 const BOT_UA = /bot|crawl|spider|slurp|facebookexternalhit|facebot|meta-externalagent|headless|lighthouse|inspectiontool|preview/i;
 const kyivDay = (ms) => { const p = zoneParts(ms); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
 
@@ -1010,7 +1010,7 @@ async function visitStats(env, days = 14) {
   const rows = await all(env, 'SELECT day, src, app, ev, n FROM hits WHERE day >= ?', from);
   const orders = await all(env, `SELECT created_at, status FROM orders WHERE source LIKE 'meta%' AND test = 0 AND ${COURSE_ONLY} AND created_at >= ?`, now() - (days + 1) * 864e5);
   const byDay = {};
-  const d0 = () => ({ open: 0, ig: 0, fb: 0, web: 0, banner: 0, yes: 0, no: 0, buy: 0, started: 0, paid: 0, other_open: 0 });
+  const d0 = () => ({ open: 0, ig: 0, fb: 0, web: 0, banner: 0, yes: 0, no: 0, mid: 0, price: 0, buy: 0, started: 0, paid: 0, other_open: 0 });
   for (const r of rows) {
     if (r.day < from) continue;
     const d = byDay[r.day] ||= d0();
@@ -1032,11 +1032,12 @@ async function visitStats(env, days = 14) {
 function visitsText(v) {
   const t = v.total;
   const pct = (a, b) => (b ? ` (${Math.round((a / b) * 100)}%)` : '');
-  const line = (d) => `${d.day.slice(8)}.${d.day.slice(5, 7)}: відкрили ${d.open} · банер ${d.banner} → прийняли ${d.yes}, відхилили ${d.no} · «Купити» ${d.buy} · оплат ${d.paid}`;
+  const line = (d) => `${d.day.slice(8)}.${d.day.slice(5, 7)}: відкрили ${d.open} · банер ${d.banner} → прийняли ${d.yes}, відхилили ${d.no} · до програми ${d.mid} · до ціни ${d.price} · «Купити» ${d.buy} · оплат ${d.paid}`;
   return `📊 <b>Лендинг курсу: відвідування з Facebook/Instagram</b> (останні 7 днів)\n\n`
     + (v.days.length ? v.days.map(line).join('\n') : 'Поки немає даних.')
     + `\n\n<b>Разом:</b> відкрили ${t.open} (Instagram ${t.ig}, Facebook ${t.fb}, браузер ${t.web})`
     + `\nБанер cookie побачили ${t.banner}: прийняли ${t.yes}${pct(t.yes, t.banner)}, відхилили ${t.no}${pct(t.no, t.banner)}, проігнорували ${Math.max(0, t.banner - t.yes - t.no)}`
+    + `\nДогорнули до програми курсу: ${t.mid}${pct(t.mid, t.open)} · до блоку з ціною: ${t.price}${pct(t.price, t.open)}`
     + `\nНатиснули «Купити курс»: ${t.buy} · почали оплату: ${t.started} · оплатили: ${t.paid}`
     + `\nЗ інших джерел відкрили: ${t.other_open}`;
 }
