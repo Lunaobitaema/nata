@@ -35,7 +35,7 @@
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@800&family=Montserrat:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
 <style>
 :root{
   --base:#2B2D20;
@@ -328,26 +328,59 @@ footer a{color:inherit}
 .tg .v span,.tg .v em{position:absolute;z-index:1;color:#fff;font-size:.62rem;line-height:1;font-style:normal;text-shadow:0 1px 3px rgba(0,0,0,.6)}
 .tg .v span{left:8px;bottom:7px;font-weight:600}
 .tg .v em{right:8px;top:7px;background:rgba(0,0,0,.45);padding:3px 6px;border-radius:6px}
+
+/* ===== перший екран у стилі банера «Разом. Але не поруч.» ===== */
+.hero.hero--light{background:var(--cream);color:var(--ink);text-align:left;min-height:0;display:block}
+.hero--light .pic{display:none}
+.hero--light .hero-txt{max-width:720px;margin:0 auto;padding:clamp(26px,5vw,72px) 20px clamp(36px,6vw,72px);background:none}
+.hero--light .kicker{color:var(--clay);font-weight:700;font-size:.8rem;letter-spacing:.16em;text-transform:uppercase;margin:0 0 12px;opacity:1}
+.hero--light .hl{font-family:"Inter","Montserrat",system-ui,sans-serif;font-weight:800;text-transform:uppercase;letter-spacing:-.02em;line-height:.92;font-size:clamp(3.1rem,14.5vw,6.2rem);margin:0 0 20px;text-wrap:initial}
+.hero.hero--light .hl span{display:block;text-transform:inherit;letter-spacing:inherit;font-weight:inherit;font-size:inherit;line-height:inherit;margin:0;color:inherit}
+.hero.hero--light .hl .a{color:var(--ink)}
+.hero.hero--light .hl .b{color:var(--clay);padding-left:.62em}
+.hero--light .sub2{font-size:1.06rem;line-height:1.5;color:var(--ink);margin:0 0 20px;max-width:560px}
+.hero--light .sub2 b{color:var(--mid)}
+.offer{background:var(--base);color:var(--on);border-radius:20px;padding:16px 16px 14px;max-width:560px;box-shadow:0 10px 30px rgba(39,40,31,.18)}
+.o-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.o-l{margin:0;font-size:.9rem;line-height:1.35;opacity:.92}.o-l b{color:var(--sand)}
+.o-r{margin:0;text-align:right;line-height:1}.o-r b{display:block;color:var(--gold);font-size:2rem;white-space:nowrap}.o-r span{display:block;font-size:.8rem;opacity:.75;margin-top:4px}
+.offer .buy{display:block;text-align:center;padding:1em 1.2em;box-shadow:none}
+.o-s{margin:10px 0 0;font-size:.8rem;text-align:center;opacity:.8}.o-s b{color:var(--gold)}
+.o-s[hidden]{display:none}
+.hero--light .by{margin:-6px 0 18px;font-size:.85rem;color:var(--ink-soft)}
+.hero--light .promise{color:var(--ink);font-size:clamp(1.2rem,3vw,1.6rem);line-height:1.2;margin:40px 0 14px;text-align:left}
+.hero--light .promise span{display:block;text-transform:none;letter-spacing:0;font-weight:500;font-size:.7em;line-height:1.4;margin-top:.5em;color:var(--ink-soft)}
+.hero--light .lead{color:var(--ink);margin:0 0 18px;max-width:640px;font-size:1rem}
+.hero--light .hero-points{margin:0;max-width:640px}
+.hero--light .hero-points li{color:var(--ink)}
+.hero--light .hero-points li::before{border-color:var(--clay)}
+@media (min-width:1100px){.hero--light .hero-txt{max-width:880px}}
 </style>
 </head>
 <body>
 <main>
-<section class="hero" id="top">
+<section class="hero hero--light" id="top">
   <div class="hero-txt">
-    <p class="kicker">Курс від психологині · 5 практичних лекцій</p>
-    <p class="name">Перезавантаження стосунків</p>
-    <h1>Поверніть близькість у стосунки після переїзду <span>Навчіться говорити про важливе без взаємних претензій і краще розуміти одне одного</span></h1>
+    <p class="kicker">Перезавантаження стосунків</p>
+    <h1 class="hl"><span class="a">Разом.</span> <span class="b">Але не поруч.</span></h1>
+    <p class="sub2">Після переїзду пари часто живуть в одному домі, але кожен — у своєму світі. <b>5 лекцій про те, як повернути близькість.</b></p>
+    <p class="by">Авторка курсу — психологиня Наталя Коваленко</p>
+    <div class="offer">
+      <div class="o-row">
+        <p class="o-l">Курс у Telegram<br><b>5 лекцій</b><br>щодня о 11:00</p>
+        <p class="o-r"><b data-price-only>490 грн</b><span>≈ 10 €</span></p>
+      </div>
+      <a class="buy" href="/pay/uah" data-pay-link="uah">Купити курс</a>
+      <p class="o-s" data-start hidden>Старт курсу: <b></b></p>
+    </div>
+    <h2 class="promise">Поверніть близькість у стосунки після переїзду <span>Навчіться говорити про важливе без взаємних претензій і краще розуміти одне одного</span></h2>
     <p class="lead">5 практичних лекцій, які допоможуть зрозуміти, чому після переїзду між вами могла з’явитися дистанція, розпізнати потреби за конфліктами та зробити конкретні кроки назустріч одне одному.</p>
     <ul class="hero-points">
       <li>Зрозумійте, що змінилося у ваших стосунках після переїзду</li>
       <li>Навчіться говорити про свої почуття й потреби без звинувачень</li>
       <li>Отримайте практичні інструменти для відновлення близькості</li>
     </ul>
-    <p class="start" data-start hidden>Старт курсу: <b></b></p>
-    <p class="price" data-pricebox hidden><s data-old hidden></s><b data-price></b></p>
-    <a class="buy" href="/pay/uah" data-pay-link="uah">Купити курс</a>
   </div>
-  <div class="pic pic--hero" aria-hidden="true"></div>
 </section>
 
 <section class="band g1">
@@ -671,6 +704,7 @@ function kyivTomorrow() {
 function showStart() {
   try { startEl.querySelector('b').textContent = kyivTomorrow(); startEl.hidden = false; } catch (e) { startEl.hidden = true; }
 }
+if (CONFIG.price) document.querySelectorAll('[data-price-only]').forEach(el => { el.textContent = CONFIG.price; });
 if (startEl) { showStart(); setInterval(showStart, 60000); }
 
 /* Кнопки оплати: сервер повідомляє, які способи оплати вже підключені */
